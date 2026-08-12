@@ -1,0 +1,24 @@
+# ---- Secrets: never commit ----
+# WiFi credentials and the N2YO API key live here.
+# Copy src/config/secrets_example.h -> src/config/secrets.h and fill it in.
+src/config/secrets.h
+
+# ---- Arduino / PlatformIO build output ----
+build/
+.pio/
+.pioenvs/
+.piolibdeps/
+*.bin
+*.elf
+*.map
+
+# ---- Generated FFat images ----
+tools/out/
+*.ffat
+
+# ---- Editor / OS noise ----
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+*.swp
