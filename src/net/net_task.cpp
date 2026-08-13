@@ -14,6 +14,8 @@
 #include "n2yo_client.h"
 #include "adsb_client.h"
 #include "route_client.h"
+#include "spotify_client.h"
+#include "spotify_art.h"
 #include "../config/config.h"
 #include "../core/mem_report.h"
 #include "../core/tracked_objects.h"
@@ -32,6 +34,9 @@ static int          rotate_pos   = 0;
 // 100 calls/hour, so they cannot share one cycle.
 static uint32_t     last_ac_ms   = 0;
 static uint32_t     last_sat_ms  = 0;
+
+// Set while a latency-sensitive screen is showing - see NetTask_SetSkyPaused.
+static volatile bool sky_paused  = false;
 
 // Next enabled category, wrapping. Returns -1 if none are enabled.
 static int nextCategory(void) {
@@ -102,6 +107,10 @@ static void net_task(void *arg) {
     }
 
     Route_Init();
+#ifdef SPOTIFY_CLIENT_ID
+    Spotify_Init();
+    SpotifyArt_Init();
+#endif
 
     enabled_mask = SatCategories_DefaultMask();
 
@@ -142,12 +151,115 @@ static void net_task(void *arg) {
          */
         Route_ServicePending();
 
+        // Declared outside the #ifdef so the sky schedules below can test
+        // it in a build with no Spotify credentials, where it stays false.
+        bool user_is_pressing = false;
+
+#ifdef SPOTIFY_CLIENT_ID
+        /*  Spotify. Queued button presses first - those are the ones the
+         *  user is waiting on - then the state poll. Polling backs off
+         *  when nothing is playing so an idle account is nearly free.
+         *
+         *  Button presses are the only thing here a human is actually
+         *  waiting on, so they jump the queue.
+         *
+         *  A press can arrive while this task is mid-fetch, and a fetch is
+         *  not interruptible - aircraft take ~3 s and an N2YO category can
+         *  take far longer. Draining the queue at the top of the loop is
+         *  therefore not enough on its own: the NEXT press would queue up
+         *  behind the sky fetch this iteration is about to start.
+         *
+         *  So after servicing a command we hold the sky fetches off for a
+         *  short window. Nothing is lost - the schedules below simply run
+         *  a moment later - and consecutive presses stay responsive.    */
+        static uint32_t spot_active_until = 0;
+        while (Spotify_ServiceCommand()) {
+            spot_active_until = millis() + SPOTIFY_PRIORITY_MS;
+        }
+        /*  Two DIFFERENT questions, deliberately kept apart:
+         *
+         *  cmd_recent      - a button was just pressed, so nothing slow
+         *                    should start right now.
+         *  user_is_pressing- also true merely because the Spotify screen
+         *                    is showing, which is what stands the sky
+         *                    feeds down.
+         *
+         *  Album art must use the FIRST. Gating it on the second would
+         *  mean art never loads while the Spotify screen is up - the only
+         *  screen that displays it.                                     */
+        bool cmd_recent  = (int32_t)(spot_active_until - millis()) > 0;
+
+        // Follow-up work a command asked for (liked flag, device list),
+        // deliberately on a later pass than the command itself.
+        if (!cmd_recent) Spotify_ServiceDeferred();
+        user_is_pressing = sky_paused || cmd_recent;
+
+        static uint32_t last_spot_ms = 0;
+        // static, not a local: the struct is ~3.9 KB and this task also
+        // runs mbedTLS. Only this task touches it.
+        static SpotifyState sp;
+        Spotify_GetState(&sp);
+        uint32_t spot_period = sp.have_playback ? SPOTIFY_POLL_MS
+                                                : SPOTIFY_IDLE_POLL_MS;
+        /*  Poll early when the track is DUE to have finished.
+         *
+         *  Progress is interpolated locally, so we already know when the
+         *  song ends without asking. Waiting out the rest of a 3 s poll
+         *  period after that point just delays discovering the new track -
+         *  and the album art cannot start loading until we do. The 1 s
+         *  floor stops this spinning if playback stalls at the end.     */
+        bool track_due_to_end = sp.have_playback && sp.is_playing &&
+                                sp.duration_ms &&
+                                Spotify_ProgressNowMs() >= sp.duration_ms;
+
+        if (millis() - last_spot_ms >= spot_period ||
+            (track_due_to_end && millis() - last_spot_ms >= 1000)) {
+            last_spot_ms = millis();
+            if (Spotify_Poll()) {
+                Spotify_GetState(&sp);
+                if (sp.auth == SPOT_AUTH_EXPIRED) {
+                    Serial.println("[spotify] AUTH EXPIRED - re-run tools/spotify_auth.py");
+                } else if (sp.have_playback) {
+                    Serial.printf("[spotify] %s | %s - %s | %lu/%lus vol %u%% on %s%s\n",
+                                  sp.is_playing ? "PLAYING" : "paused",
+                                  sp.track.title, sp.track.artist,
+                                  (unsigned long)(sp.progress_ms / 1000),
+                                  (unsigned long)(sp.duration_ms / 1000),
+                                  sp.volume, sp.device_name,
+                                  sp.liked ? " [liked]" : "");
+                } else {
+                    Serial.println("[spotify] nothing playing");
+                }
+            }
+        }
+
+        /*  Album art, IMMEDIATELY AFTER the poll and in the SAME pass.
+         *
+         *  It used to run before the poll, which meant a track change was
+         *  discovered, the loop ended, and the cover only started loading
+         *  on the next iteration - a wasted tick on top of the poll delay.
+         *  Fetching here means the new URL is acted on the instant it is
+         *  known.
+         *
+         *  Still the most droppable work in the loop: skipped while a
+         *  button press is in flight, and skipped when internal RAM is too
+         *  fragmented for a handshake's two contiguous 16 KB blocks.    */
+        if (!cmd_recent &&
+            heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) > 40000) {
+            /*  Current cover first - that is what the screen is waiting
+             *  for. Only if nothing was needed there do we spend the
+             *  radio on the NEXT track's cover, so the prefetch can never
+             *  delay the thing you are actually looking at.            */
+            if (!SpotifyArt_Service()) SpotifyArt_ServicePrefetch();
+        }
+#endif
+
         /* ---- aircraft: fast, cheap, unmetered ---------------------
          * adsb.lol allows 1 req/s and the payload is ~13 KB, so this
          * runs far more often than the satellite rotation. Separate
          * schedules rather than one interleaved cycle, because the two
          * feeds have completely different cost and freshness needs.  */
-        if (now - last_ac_ms >= ADSB_POLL_MS) {
+        if (!user_is_pressing && now - last_ac_ms >= ADSB_POLL_MS) {
             last_ac_ms = now;
             status.ac_next_ms = now + ADSB_POLL_MS;
             AdsbResult a = Adsb_Fetch();
@@ -174,7 +286,7 @@ static void net_task(void *arg) {
         uint32_t spacing = SAT_CALL_SPACING_MS;
         if (status.transactions >= N2YO_BUDGET_WARN) spacing = SAT_SLOW_SPACING_MS;
 
-        if (millis() - last_sat_ms >= spacing) {
+        if (!user_is_pressing && millis() - last_sat_ms >= spacing) {
             last_sat_ms = millis();
             status.sat_next_ms = last_sat_ms + spacing;
 
@@ -200,6 +312,8 @@ static void net_task(void *arg) {
                         since_summary = 0;
                         logSky();
                         Mem_ReportBrief("post-fetch");
+                        // x4: the high-water mark is in WORDS, not bytes.
+                        // This line has been under-reporting by 4x.
                         Serial.printf("  net stack headroom: %u B\n",
                                       (unsigned)uxTaskGetStackHighWaterMark(nullptr));
                     }
@@ -212,11 +326,32 @@ static void net_task(void *arg) {
             }
         }
 
-        // Guard against slow fragmentation of internal RAM over days.
-        if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < NET_HEAP_FLOOR_BYTES) {
-            Serial.println("[net] internal heap below floor - restarting");
-            delay(200);
-            ESP.restart();
+        /*  Guard against slow fragmentation of internal RAM over days.
+         *
+         *  This needs STRIKES, not a single sample. Internal RAM swings
+         *  hard and legitimately: it sits at ~82 KB idle and dips to
+         *  29-38 KB while a response is parsed, because the JSON document
+         *  lives in internal RAM. Measured, the low water mark is 29 KB -
+         *  already under a 30 KB floor - so a single-sample test could
+         *  reboot the board in the middle of ordinary work, and liking a
+         *  track adds two extra requests right at that low point.
+         *
+         *  The floor was meant to catch a slow leak over days, which shows
+         *  up as a SUSTAINED low reading. Consecutive strikes distinguish
+         *  that from the normal sawtooth.                                */
+        size_t free_int = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        static uint8_t low_strikes = 0;
+        if (free_int < NET_HEAP_FLOOR_BYTES) {
+            low_strikes++;
+            Serial.printf("[net] internal heap low: %u B (strike %u/%u)\n",
+                          (unsigned)free_int, low_strikes, NET_HEAP_STRIKES);
+            if (low_strikes >= NET_HEAP_STRIKES) {
+                Serial.println("[net] internal heap below floor - restarting");
+                delay(200);
+                ESP.restart();
+            }
+        } else {
+            low_strikes = 0;
         }
 
         // Short tick; the two schedules above decide what actually runs.
@@ -232,6 +367,18 @@ bool NetTask_Start(void) {
         return false;
     }
     return true;
+}
+
+void NetTask_SetSkyPaused(bool paused) {
+    bool was = sky_paused;
+    sky_paused = paused;
+    // Leaving the paused screen: refetch immediately rather than waiting
+    // out whatever remained of the normal interval.
+    if (was && !paused) {
+        last_ac_ms  = 0;
+        last_sat_ms = 0;
+        NetTask_RequestRefresh();
+    }
 }
 
 void NetTask_RequestRefresh(void) {

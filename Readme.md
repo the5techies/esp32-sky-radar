@@ -70,6 +70,40 @@ Install through the Arduino Library Manager:
 | `lvgl` | 8.3.10 — **v9 will not compile**, the draw API differs |
 | `ArduinoJson` | 7.x — v6's `BasicJsonDocument` idiom is not used |
 
+The JPEG decoder for album art is `esp_jpeg`, which ships with arduino-esp32
+3.x and is already linked — nothing to install.
+
+#### `lv_conf.h` — one edit outside this repo, and it is not optional
+
+LVGL's config lives in the library folder, so it cannot be committed here. In
+`Arduino/libraries/lvgl/src/lv_conf.h`, put LVGL's 64 KB heap in **PSRAM**:
+
+```c
+#if LV_MEM_ADR == 0
+    #define LV_MEM_POOL_INCLUDE <esp_heap_caps.h>
+    #define LV_MEM_POOL_ALLOC(size) heap_caps_malloc((size), MALLOC_CAP_SPIRAM)
+#endif
+```
+
+By default that pool is a static array in internal DRAM — 64 KB of the 320 KB
+this chip has, and the single largest consumer in the build. That matters
+because **every TLS handshake needs two contiguous 16 KB blocks**, and without
+this change the largest free block falls to ~13 KB under load, at which point
+HTTPS requests cannot allocate at all and fail in ways that look like anything
+but memory pressure.
+
+Measured, on this project:
+
+| | internal free | largest block |
+|---|---|---|
+| pool in DRAM (default) | 36–82 KB | **13 KB** |
+| pool in PSRAM | 90–146 KB | **49 KB** |
+
+The trade is that LVGL's render temporaries (circle anti-aliasing masks, the
+layer buffer) then live on the same PSRAM bus the RGB panel scans out of. At
+this project's 5–7 Hz redraw rate that measured clean with no flicker — but it
+is the first thing to revert if the panel ever misbehaves.
+
 ### 3. Build & flash
 
 Arduino requires the sketch folder to be named after the `.ino`, so clone into a

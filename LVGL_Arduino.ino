@@ -32,6 +32,7 @@
 #include "src/screens/screen_manager.h"
 #include "src/config/config.h"
 #include "src/core/mem_report.h"
+#include "src/core/crash_report.h"
 #include "src/core/sky_math.h"
 #include "src/core/observer.h"
 #include "src/core/tracked_objects.h"
@@ -39,6 +40,20 @@
 
 // Comment out to skip the maths self-test once you trust it.
 #define SKY_MATH_SELFTEST
+
+/*  TEMPORARY: run LVGL's built-in music player demo instead of the radar,
+ *  to see how it looks on this panel before basing a Spotify screen on it.
+ *  Comment out to get the radar back. Not to be committed enabled.
+ *
+ *  Note it is laid out for LANDSCAPE (LV_HOR_RES x LV_VER_RES stacked
+ *  pages), so on a ROUND 480x480 panel some of it will sit in corners that
+ *  are not physically there. Judge the style and components, not the fit.
+ */
+//#define RUN_LVGL_MUSIC_DEMO
+
+#ifdef RUN_LVGL_MUSIC_DEMO
+#include <demos/lv_demos.h>
+#endif
 
 /******************************************************************
  *  Sensor loop (core 0) - IMU, RTC, battery at 10 Hz
@@ -83,6 +98,11 @@ void setup() {
     Serial.println("  Waveshare ESP32-S3-Touch-LCD-2.1");
     Serial.println("=========================================\n");
 
+    /*  FIRST, before anything allocates. Reads why the last run ended -
+     *  the only way to see that, since a crash takes the USB CDC port
+     *  down with it before any panic text reaches the host.            */
+    Crash_ReportBoot();
+
     // Before anything allocates, so we can attribute costs.
     Mem_Report("boot");
 
@@ -104,6 +124,15 @@ void setup() {
 
     Serial.println("-> LVGL...");
     Lvgl_Init();
+
+#ifdef RUN_LVGL_MUSIC_DEMO
+    Serial.println("-> LVGL music demo (radar disabled)...");
+    lv_demo_music();
+    Mem_Report("after music demo");
+    Serial.println("Music demo running. Comment out RUN_LVGL_MUSIC_DEMO to");
+    Serial.println("get the radar back.\n");
+    return;                 // skip the store and the network task entirely
+#endif
 
     Serial.println("-> screens...");
     ScreenManager::getInstance().init();
@@ -141,7 +170,9 @@ void loop() {
         Mem_ReportBrief("beat");
     }
 
+#ifndef RUN_LVGL_MUSIC_DEMO
     ScreenManager::getInstance().update();
+#endif
     Lvgl_Loop();
     vTaskDelay(pdMS_TO_TICKS(5));
 }

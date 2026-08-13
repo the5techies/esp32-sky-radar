@@ -12,6 +12,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <esp_heap_caps.h>
+#include <string.h>
 
 /* ---- where the JSON document lives ------------------------------ *
  *  DELIBERATELY INTERNAL RAM, not PSRAM.
@@ -73,6 +74,13 @@ size_t        HttpJson_BufferSize(void) { return buf_size; }
 JsonDocument &HttpJson_Doc(void)        { return *doc; }
 
 HttpResult HttpJson_Get(const char *url) {
+    return HttpJson_Request("GET", url, nullptr, 0, nullptr, 0, nullptr);
+}
+
+HttpResult HttpJson_Request(const char *method, const char *url,
+                            const HttpHeader *headers, int n_headers,
+                            const char *body, size_t body_len_in,
+                            const char *content_type) {
     HttpResult r = { 0, 0, 0, false };
     uint32_t   t0 = millis();
     body_len = 0;
@@ -102,8 +110,39 @@ HttpResult HttpJson_Get(const char *url) {
         return r;
     }
 
-    int code = http.GET();
+    for (int i = 0; i < n_headers; i++) {
+        http.addHeader(headers[i].name, headers[i].value);
+    }
+    if (content_type) http.addHeader("Content-Type", content_type);
+
+    /*  Content-Length: 0 on a bodyless PUT/POST/DELETE.
+     *
+     *  ESP32's HTTPClient omits the header entirely when the payload size
+     *  is 0, and Spotify answers such a request with 411 Length Required -
+     *  so play, pause, volume, seek, shuffle and repeat ALL failed while
+     *  the GET-based reads worked perfectly. RFC 9110 agrees with Spotify
+     *  here: a request with no body still needs a declared length.
+     *
+     *  GET is excluded because a Content-Length on a GET makes some
+     *  servers expect a body and hang waiting for it.                   */
+    if (strcmp(method, "GET") != 0 && (!body || body_len_in == 0)) {
+        http.addHeader("Content-Length", "0");
+    }
+
+    int code = http.sendRequest(method,
+                                (uint8_t *)(body ? body : ""),
+                                body ? body_len_in : 0);
     r.status = code;
+
+    /*  204 No Content is a NORMAL Spotify response - it means either
+     *  "command accepted" or "nothing is playing". There is no body to
+     *  read, so return success and let the caller decide what it means.
+     */
+    if (code == 204) {
+        http.end();
+        r.fetch_ms = millis() - t0;
+        return r;
+    }
 
     if (code != HTTP_CODE_OK) {
         // A bare -1 from HTTPClient is almost always a failed TLS
@@ -139,6 +178,29 @@ HttpResult HttpJson_Get(const char *url) {
      */
     int      expected = http.getSize();
     Stream  *stream   = http.getStreamPtr();
+
+    /*  getStreamPtr() RETURNS NULL when the connection has already closed,
+     *  and dereferencing it is a LoadProhibited panic. This was the "like
+     *  crash".
+     *
+     *  Spotify answers PUT/DELETE /me/tracks with 200 and an EMPTY body,
+     *  then closes the socket at once. Every other command returns 204,
+     *  which is handled above and returns before ever reaching here - so
+     *  play, pause, next, shuffle and repeat were all safe while like and
+     *  unlike reset the board. Whether the close had landed by the time we
+     *  asked for the stream was a race, which is why it was intermittent.
+     *
+     *  A 200 with no readable body is a perfectly good answer: report
+     *  success with zero bytes and let the caller decide.               */
+    if (!stream) {
+        buf[0]     = '\0';
+        body_len   = 0;
+        r.bytes    = 0;
+        r.fetch_ms = millis() - t0;
+        http.end();
+        return r;
+    }
+
     size_t   written  = 0;
     uint32_t last_rx  = millis();
     size_t   next_log = 128 * 1024;

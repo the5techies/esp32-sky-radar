@@ -38,6 +38,21 @@ struct HttpResult {
 // shared buffer, retrievable with HttpJson_Body().
 HttpResult HttpJson_Get(const char *url);
 
+struct HttpHeader { const char *name; const char *value; };
+
+/*  General blocking HTTPS request - any method, extra headers, optional
+ *  body. Needed for Spotify: bearer-token GETs, form-encoded POSTs for
+ *  the token refresh, and PUT/POST/DELETE for playback control.
+ *
+ *  A 204 response is normal for several Spotify endpoints (a successful
+ *  command, or "nothing is playing") and arrives with no body at all -
+ *  check `status`, do not assume there is JSON to parse.
+ */
+HttpResult HttpJson_Request(const char *method, const char *url,
+                            const HttpHeader *headers, int n_headers,
+                            const char *body, size_t body_len,
+                            const char *content_type);
+
 const char *HttpJson_Body(void);
 size_t      HttpJson_BodyLen(void);
 size_t      HttpJson_BufferSize(void);

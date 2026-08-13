@@ -7,8 +7,10 @@
 #include "screen_boot.h"
 #include "screen_sats.h"
 #include "screen_planes.h"
+#include "screen_spotify.h"
 #include "../core/tracked_objects.h"
 #include "../drivers/Display_ST7701.h"
+#include "../net/net_task.h"
 
 #include <Arduino.h>
 
@@ -45,6 +47,18 @@ static bool       long_fired     = false;
 static void zoomActiveScreen(bool in) {
     ScreenManager &sm = ScreenManager::getInstance();
 
+#ifdef SPOTIFY_CLIENT_ID
+    /*  On Spotify there is nothing to zoom, so the vertical axis is free:
+     *  swipe UP opens the queue, swipe DOWN closes it. That mirrors the
+     *  "pull up for what's next" gesture people already know, and it was
+     *  previously dead - vertical swipes on this screen did nothing.   */
+    if (sm.getCurrentScreen() == SCREEN_SPOTIFY) {
+        if (in) ScreenSpotify::getInstance().openQueue();
+        else    ScreenSpotify::getInstance().closeOverlay();
+        return;
+    }
+#endif
+
     if (sm.getCurrentScreen() == SCREEN_SATS) {
         // Zooming "in" raises the elevation floor: fewer, higher objects.
         ScreenSats &s = ScreenSats::getInstance();
@@ -70,6 +84,13 @@ static void fireLongPress() {
         // look up to see it".
         ScreenPlanes::getInstance().toggleViewMode();
     }
+#ifdef SPOTIFY_CLIENT_ID
+    else if (sm.getCurrentScreen() == SCREEN_SPOTIFY) {
+        // The device picker is what makes the transport buttons work at
+        // all: with no active device Spotify has nowhere to send them.
+        ScreenSpotify::getInstance().openDevicePicker();
+    }
+#endif
 }
 
 /*  One place decides what a touch meant, so a swipe can never also fire a
@@ -200,6 +221,9 @@ void ScreenManager::update() {
         case SCREEN_BOOT:   ScreenBoot::getInstance().update();   break;
         case SCREEN_SATS:   ScreenSats::getInstance().update();   break;
         case SCREEN_PLANES: ScreenPlanes::getInstance().update(); break;
+#ifdef SPOTIFY_CLIENT_ID
+        case SCREEN_SPOTIFY: ScreenSpotify::getInstance().update(); break;
+#endif
         default: break;
     }
 }
@@ -207,19 +231,50 @@ void ScreenManager::update() {
 void ScreenManager::nextScreen(bool forward) {
     if (current_screen == SCREEN_BOOT) return;   // nothing to swipe between yet
 
-    screen_type_t target = (current_screen == SCREEN_SATS) ? SCREEN_PLANES
-                                                           : SCREEN_SATS;
+    /*  Rotation order. Spotify is only in the ring when it is configured,
+     *  so a build without Spotify credentials still swipes cleanly between
+     *  the two sky screens.                                              */
+#ifdef SPOTIFY_CLIENT_ID
+    static const screen_type_t ring[] = { SCREEN_SATS, SCREEN_PLANES, SCREEN_SPOTIFY };
+#else
+    static const screen_type_t ring[] = { SCREEN_SATS, SCREEN_PLANES };
+#endif
+    const int n = (int)(sizeof(ring) / sizeof(ring[0]));
+
+    int idx = 0;
+    for (int i = 0; i < n; i++) if (ring[i] == current_screen) idx = i;
+    idx = (idx + (forward ? 1 : n - 1)) % n;
+
+    screen_type_t target = ring[idx];
     previous_screen = current_screen;
     current_screen  = target;
 
-    lv_obj_t *obj = (target == SCREEN_SATS)
-                    ? ScreenSats::getInstance().screenObj()
-                    : ScreenPlanes::getInstance().screenObj();
+    // Stand the sky feeds down on Spotify so button presses are not queued
+    // behind an uninterruptible fetch. See NetTask_SetSkyPaused.
+    NetTask_SetSkyPaused(target == SCREEN_SPOTIFY);
 
-    // Build it if this is the first visit, so screenObj() is valid.
+    lv_obj_t *obj = nullptr;
+    switch (target) {
+        case SCREEN_SATS:    obj = ScreenSats::getInstance().screenObj();   break;
+        case SCREEN_PLANES:  obj = ScreenPlanes::getInstance().screenObj(); break;
+#ifdef SPOTIFY_CLIENT_ID
+        case SCREEN_SPOTIFY: obj = ScreenSpotify::getInstance().screenObj(); break;
+#endif
+        default: break;
+    }
+
+    // First visit to this screen - build it. Call the screen's own show()
+    // directly, NOT ScreenManager::show(), which early-returns because
+    // current_screen has already been set to the target above.
     if (!obj) {
-        if (target == SCREEN_SATS) ScreenSats::getInstance().show();
-        else                       ScreenPlanes::getInstance().show();
+        switch (target) {
+            case SCREEN_SATS:    ScreenSats::getInstance().show();    break;
+            case SCREEN_PLANES:  ScreenPlanes::getInstance().show();  break;
+#ifdef SPOTIFY_CLIENT_ID
+            case SCREEN_SPOTIFY: ScreenSpotify::getInstance().show(); break;
+#endif
+            default: break;
+        }
         return;
     }
 
@@ -237,10 +292,15 @@ void ScreenManager::show(screen_type_t screen) {
     previous_screen = current_screen;
     current_screen  = screen;
 
+    NetTask_SetSkyPaused(screen == SCREEN_SPOTIFY);
+
     switch (screen) {
         case SCREEN_BOOT:   ScreenBoot::getInstance().show();   break;
         case SCREEN_SATS:   ScreenSats::getInstance().show();   break;
         case SCREEN_PLANES: ScreenPlanes::getInstance().show(); break;
+#ifdef SPOTIFY_CLIENT_ID
+        case SCREEN_SPOTIFY: ScreenSpotify::getInstance().show(); break;
+#endif
         default: break;
     }
 }

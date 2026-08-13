@@ -202,12 +202,33 @@
 #define NET_BACKOFF_MIN_MS       5000
 #define NET_BACKOFF_MAX_MS       600000   // cap at 10 min
 #define NET_HEAP_FLOOR_BYTES     30000    // restart below this to survive fragmentation
+/*  Consecutive low readings required before that restart fires.
+ *
+ *  Internal RAM legitimately sawtooths between ~82 KB idle and ~29 KB
+ *  while a response is parsed - the JSON document lives there. A single
+ *  sample below the floor is therefore normal, not a leak, and rebooting
+ *  on it would restart the board during ordinary work. A real leak stays
+ *  low across successive loops.                                         */
+#define NET_HEAP_STRIKES         3
 
 // Reused PSRAM receive buffer, allocated once to avoid fragmenting PSRAM
 // over days of polling. Largest responses MEASURED: Starlink 9.4 KB,
-// aircraft at 463 km 13.5 KB. 32 KB is >2x headroom; 96 KB was just
-// wasted address space.
-#define RECV_BUFFER_BYTES        (32 * 1024)
+// aircraft at 463 km 13.5 KB.
+//
+// Sized by MEASUREMENT, twice over:
+//   album art   42-56 KB   (the 15.5 KB first sample was not typical)
+//   /me/player/queue  113,567 KB  <- the real driver
+//
+// The queue endpoint returns 20 FULL track objects and each one carries an
+// `available_markets` array of 185 country codes, twice (track and album).
+// There is no way to trim it server-side - Spotify's `fields` parameter
+// only applies to playlists - so the whole thing has to be buffered or the
+// parse fails with IncompleteInput, which is what broke both the queue
+// list and the art prefetch that reads the next track from it.
+//
+// 256 KB gives >2x headroom on the largest known response. It is PSRAM,
+// with ~5.5 MB free, so the margin costs nothing that matters.
+#define RECV_BUFFER_BYTES        (256 * 1024)
 
 // Largest PSRAM burst we allow before yielding the bus. The display's
 // bounce buffer is 10 lines = 4800 px, which at a 16 MHz pixel clock is
@@ -215,6 +236,31 @@
 // desyncs permanently. 4 KB of PSRAM-to-PSRAM copy is roughly 100 us, so
 // it stays comfortably inside that window.
 #define PSRAM_COPY_CHUNK_BYTES   4096
+
+/* =================================================================
+ *  SPOTIFY (optional - compiled out unless secrets.h defines the keys)
+ *
+ *  Polled only while its screen is visible, so it costs nothing when you
+ *  are looking at the sky. 3 s keeps the progress arc honest without
+ *  hammering a per-request TLS handshake; local interpolation covers the
+ *  gap between polls.
+ * ================================================================= */
+#define SPOTIFY_POLL_MS          3000
+#define SPOTIFY_IDLE_POLL_MS     15000   // slower when nothing is playing
+
+/*  Per-screen redraw rate. The Spotify screen animates a visualiser, so
+ *  it redraws faster than the sky screens' 200 ms - but nowhere near
+ *  LVGL's own 10 ms animation rate, which with full_refresh would rewrite
+ *  the 450 KB framebuffer 100 times a second and bring the flicker back.
+ *  150 ms (~7 Hz) looks alive and stays well inside the bandwidth budget.
+ */
+#define SPOTIFY_UI_REFRESH_MS    150
+
+/*  How long after a button press the sky fetches stand aside so the next
+ *  press is not queued behind a 3 s aircraft download. Long enough to
+ *  cover a burst of taps (volume drags, skipping tracks), short enough
+ *  that aircraft never go stale - ADSB_STALE_MS is 90 s.               */
+#define SPOTIFY_PRIORITY_MS      4000
 
 /* =================================================================
  *  SECRETS  (gitignored) - WiFi, API key, and observer position.

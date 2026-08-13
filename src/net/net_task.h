@@ -20,6 +20,24 @@ bool NetTask_Start(void);
 // Safe to call from the LVGL thread.
 void NetTask_RequestRefresh(void);
 
+/*  Pause the sky fetches while a screen that needs low latency is showing.
+ *
+ *  net_task is a single task and a fetch is NOT interruptible - aircraft
+ *  take ~2-3 s and an N2YO category can take far longer. So if a button
+ *  press lands while one is in flight, the command simply waits, and no
+ *  amount of prioritising inside the loop can change that.
+ *
+ *  The only way to make presses feel immediate is for there to be nothing
+ *  in flight to wait for. While the Spotify screen is up, the sky feeds
+ *  stand down; on the way out they resume and refetch at once.
+ *
+ *  Cost: satellites and aircraft go stale while you are looking at the
+ *  music screen. That is invisible - you cannot see either radar from
+ *  there - and both refresh within seconds of swiping back.
+ *
+ *  Safe to call from the LVGL thread.                                   */
+void NetTask_SetSkyPaused(bool paused);
+
 // Cheap status for the UI.
 struct NetStatus {
     bool     online;

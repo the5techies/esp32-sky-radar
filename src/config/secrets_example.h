@@ -48,3 +48,27 @@
 #define OBS_LAT_DEG      9.9312
 #define OBS_LON_DEG     76.2673
 #define OBS_ALT_M       5.0
+
+/* ---- Spotify (OPTIONAL) -------------------------------------------
+ * Leave these commented out and the Spotify screen is compiled out
+ * entirely - the sky radar works exactly as before.
+ *
+ * To enable it:
+ *   1. Create an app at https://developer.spotify.com/dashboard
+ *   2. Add this exact redirect URI to it:
+ *          http://127.0.0.1:8888/callback
+ *   3. Run the helper once on your PC:
+ *          python tools/spotify_auth.py <client_id> <client_secret>
+ *   4. Paste the three lines it prints below.
+ *
+ * Playback CONTROL requires Spotify Premium - that is Spotify's rule, not
+ * ours. On a free account the display still works but the transport
+ * buttons are greyed out.
+ *
+ * The refresh token is as sensitive as a password: it grants ongoing
+ * access to your account. Spotify expires it after about 6 months, after
+ * which re-run the helper.
+ * ------------------------------------------------------------------ */
+//#define SPOTIFY_CLIENT_ID     "your-client-id"
+//#define SPOTIFY_CLIENT_SECRET "your-client-secret"
+//#define SPOTIFY_REFRESH_TOKEN "your-refresh-token"

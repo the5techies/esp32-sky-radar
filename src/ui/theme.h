@@ -25,6 +25,9 @@
 #define COL_INK          lv_color_hex(0xFFFFFF)
 #define COL_INK_DIM      lv_color_hex(0xC3C2B7)
 #define COL_INK_MUTED    lv_color_hex(0x898781)
+// Needs-attention ink: a state the user can fix, not an error. Kept out of
+// the categorical hues below so it never reads as a data colour.
+#define COL_WARN         lv_color_hex(0xE0A83A)
 
 /* ---- radar chrome (recessive: never competes with the data) ----- */
 #define COL_RING         lv_color_hex(0x1B3A52)

@@ -16,9 +16,10 @@
 #include <lvgl.h>
 
 typedef enum {
-    SCREEN_BOOT = 0,   // splash / status - phase 0
-    SCREEN_PLANES,     // plan view, aircraft   - phase 4
-    SCREEN_SATS        // polar sky view, sats  - phase 3
+    SCREEN_BOOT = 0,   // splash / status
+    SCREEN_PLANES,     // plan view, aircraft
+    SCREEN_SATS,       // polar sky view, satellites
+    SCREEN_SPOTIFY     // now playing / remote control (optional)
 } screen_type_t;
 
 class ScreenManager {
